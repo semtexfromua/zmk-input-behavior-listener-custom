@@ -13,6 +13,11 @@ properties:
     default: 20
     description: Accumulated counts on the dominant axis required to emit one scroll tick
 
+  lockout-ms:
+    type: int
+    default: 250
+    description: After a tick on one axis, the other axis cannot tick for this long
+
   "#binding-cells":
     type: int
     const: 0

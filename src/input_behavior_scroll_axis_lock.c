@@ -30,10 +30,13 @@ struct behavior_scroll_axis_lock_data {
     int32_t acc_x;
     int32_t acc_y;
     int64_t last_evt_time;
+    int64_t last_x_tick_time;
+    int64_t last_y_tick_time;
 };
 
 struct behavior_scroll_axis_lock_config {
     int32_t tick;
+    int32_t lockout_ms;
 };
 
 static void send_scroll(int16_t h, int16_t v) {
@@ -72,15 +75,28 @@ static int scroll_axis_lock_binding_pressed(struct zmk_behavior_binding *binding
     }
 
     /* winner-takes-all: one tick on a single axis, then both accumulators
-     * reset so the weaker axis never builds up (vertical has priority) */
+     * reset so the weaker axis never builds up (vertical has priority).
+     * After a tick the opposite axis is locked out for lockout-ms; a
+     * perpendicular jerk crossing the threshold while locked is discarded,
+     * not deferred. */
     if (abs(data->acc_y) > config->tick) {
-        send_scroll(0, data->acc_y > 0 ? 1 : -1);
-        data->acc_x = 0;
-        data->acc_y = 0;
+        if (now - data->last_x_tick_time > config->lockout_ms) {
+            send_scroll(0, data->acc_y > 0 ? 1 : -1);
+            data->last_y_tick_time = now;
+            data->acc_x = 0;
+            data->acc_y = 0;
+        } else {
+            data->acc_y = 0;
+        }
     } else if (abs(data->acc_x) > config->tick) {
-        send_scroll(data->acc_x > 0 ? 1 : -1, 0);
-        data->acc_x = 0;
-        data->acc_y = 0;
+        if (now - data->last_y_tick_time > config->lockout_ms) {
+            send_scroll(data->acc_x > 0 ? 1 : -1, 0);
+            data->last_x_tick_time = now;
+            data->acc_x = 0;
+            data->acc_y = 0;
+        } else {
+            data->acc_x = 0;
+        }
     }
 
     /* scroll reporting is fully owned here; swallow the event */
@@ -100,6 +116,7 @@ static const struct behavior_driver_api behavior_scroll_axis_lock_driver_api = {
     static struct behavior_scroll_axis_lock_data behavior_scroll_axis_lock_data_##n = {};      \
     static const struct behavior_scroll_axis_lock_config behavior_scroll_axis_lock_config_##n = { \
         .tick = DT_INST_PROP(n, tick),                                                         \
+        .lockout_ms = DT_INST_PROP(n, lockout_ms),                                             \
     };                                                                                         \
     BEHAVIOR_DT_INST_DEFINE(n, input_behavior_scroll_axis_lock_init, NULL,                     \
                             &behavior_scroll_axis_lock_data_##n,                               \
