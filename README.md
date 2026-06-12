@@ -12,6 +12,8 @@
 
 Upstream-behaviors (`tog-layer`, `scaler`) лишилися без змін. `scaler` для скролу більше не потрібен — його заміняє `scroll-axis-lock`.
 
+Детальна документація по кожному компоненту: [listener](docs/listener.md) · [scroll-axis-lock](docs/scroll-axis-lock.md) · [move-to-keypress](docs/move-to-keypress.md) · [tog-layer](docs/tog-layer.md) · [scaler](docs/scaler.md)
+
 ---
 
 ## Фікс мертвої зони (listener)
