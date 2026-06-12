@@ -24,3 +24,8 @@ DT_COMPAT_ZMK_INPUT_BEHAVIOR_MOVE_TO_KEYPRESS := zmk,input-behavior-move-to-keyp
 config ZMK_INPUT_BEHAVIOR_MOVE_TO_KEYPRESS
 		bool
 		default $(dt_compat_enabled,$(DT_COMPAT_ZMK_INPUT_BEHAVIOR_MOVE_TO_KEYPRESS))
+
+DT_COMPAT_ZMK_INPUT_BEHAVIOR_SCROLL_AXIS_LOCK := zmk,input-behavior-scroll-axis-lock
+config ZMK_INPUT_BEHAVIOR_SCROLL_AXIS_LOCK
+		bool
+		default $(dt_compat_enabled,$(DT_COMPAT_ZMK_INPUT_BEHAVIOR_SCROLL_AXIS_LOCK))

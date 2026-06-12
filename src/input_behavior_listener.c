@@ -62,6 +62,10 @@ struct input_behavior_listener_data {
             struct input_behavior_listener_xy_data data;
             struct input_behavior_listener_xy_data wheel_data;
 
+            /* sub-divisor remainders, so slow motion is never floored away */
+            int32_t scale_rem_x;
+            int32_t scale_rem_y;
+
             uint8_t button_set;
             uint8_t button_clear;
         } mouse;
@@ -159,6 +163,7 @@ static inline bool is_y_data(const struct input_event *evt) {
 }
 
 static bool intercept_with_input_config(const struct input_behavior_listener_config *cfg,
+                                        struct input_behavior_listener_data *data,
                                         struct input_event *evt) {
     if (!evt->dev) {
         return false;
@@ -194,7 +199,15 @@ static bool intercept_with_input_config(const struct input_behavior_listener_con
         evt->value = -(evt->value);
     }
 
-    evt->value = (int16_t)((evt->value * cfg->scale_multiplier) / cfg->scale_divisor);
+    int32_t scaled = (int32_t)evt->value * cfg->scale_multiplier;
+    if (is_x_data(evt) || is_y_data(evt)) {
+        int32_t *rem = is_x_data(evt) ? &data->mouse.scale_rem_x : &data->mouse.scale_rem_y;
+        scaled += *rem;
+        evt->value = (int16_t)(scaled / cfg->scale_divisor);
+        *rem = scaled - (int32_t)evt->value * cfg->scale_divisor;
+    } else {
+        evt->value = (int16_t)(scaled / cfg->scale_divisor);
+    }
 
     bool to_be_intercapted = true;
 
@@ -281,7 +294,7 @@ static void input_behavior_handler(const struct input_behavior_listener_config *
                                    struct input_behavior_listener_data *data, 
                                    struct input_event *evt) {
     // First, filter to update the event data as needed.
-    if (!intercept_with_input_config(config, evt)) {
+    if (!intercept_with_input_config(config, data, evt)) {
         return;
     }
 
