@@ -19,6 +19,9 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/behavior.h>
 #include <zmk/endpoints.h>
 #include <zmk/hid.h>
+#if IS_ENABLED(CONFIG_ZMK_POINTING_SMOOTH_SCROLLING)
+#include <zmk/pointing/resolution_multipliers.h>
+#endif
 
 #if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)
 
@@ -26,12 +29,18 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
  * mirroring inorichi's reset on scroll-mode entry */
 #define SCROLL_AXIS_LOCK_IDLE_RESET_MS 300
 
+/* a new stroke takes its axis after 1/4 of a tick; nothing of it is lost */
+#define SCROLL_AXIS_LOCK_START_DIV 4
+
+enum scroll_axis { AXIS_V, AXIS_H, AXIS_NONE };
+
 struct behavior_scroll_axis_lock_data {
-    int32_t acc_x;
-    int32_t acc_y;
+    int32_t acc[2];         /* counts of each axis not scrolled yet */
+    int32_t rem;            /* what is left under one step, in counts x steps a tick */
+    int32_t progress;       /* counts on the locked axis since its last full tick */
+    enum scroll_axis axis;  /* the only axis that scrolls now */
     int64_t last_evt_time;
-    int64_t last_x_tick_time;
-    int64_t last_y_tick_time;
+    int64_t last_tick_time; /* of the locked axis */
 };
 
 struct behavior_scroll_axis_lock_config {
@@ -47,6 +56,26 @@ static void send_scroll(int16_t h, int16_t v) {
 #endif
 }
 
+/* steps the host counts as one tick (wheel detent): 1, or up to 16 with smooth scrolling */
+static int32_t steps_per_tick(enum scroll_axis axis) {
+#if IS_ENABLED(CONFIG_ZMK_POINTING_SMOOTH_SCROLLING)
+    struct zmk_pointing_resolution_multipliers m =
+        zmk_pointing_resolution_multipliers_get_current_profile();
+    return (axis == AXIS_V ? m.wheel : m.hor_wheel) + 1;
+#else
+    return 1;
+#endif
+}
+
+static void lock_axis(struct behavior_scroll_axis_lock_data *data, enum scroll_axis axis,
+                      int64_t now) {
+    data->axis = axis;
+    data->acc[!axis] = 0;
+    data->rem = 0;
+    data->progress = 0;
+    data->last_tick_time = now;
+}
+
 static int scroll_axis_lock_binding_pressed(struct zmk_behavior_binding *binding,
                                             struct zmk_behavior_binding_event event) {
     const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
@@ -54,57 +83,67 @@ static int scroll_axis_lock_binding_pressed(struct zmk_behavior_binding *binding
     const struct behavior_scroll_axis_lock_config *config = dev->config;
 
     struct input_event *evt = (struct input_event *)event.position;
-    if (evt->type != INPUT_EV_REL || !evt->value) {
-        return ZMK_BEHAVIOR_TRANSPARENT;
-    }
-    if (evt->code != INPUT_REL_WHEEL && evt->code != INPUT_REL_HWHEEL) {
+    if (evt->type != INPUT_EV_REL ||
+        (evt->code != INPUT_REL_WHEEL && evt->code != INPUT_REL_HWHEEL)) {
         return ZMK_BEHAVIOR_TRANSPARENT;
     }
 
     int64_t now = k_uptime_get();
     if (now - data->last_evt_time > SCROLL_AXIS_LOCK_IDLE_RESET_MS) {
-        data->acc_x = 0;
-        data->acc_y = 0;
+        data->acc[AXIS_V] = data->acc[AXIS_H] = 0;
+        data->axis = AXIS_NONE;
     }
     data->last_evt_time = now;
-
-    if (evt->code == INPUT_REL_WHEEL) {
-        data->acc_y += evt->value;
-    } else {
-        data->acc_x += evt->value;
-    }
-
-    /* winner-takes-all: one tick on a single axis, then both accumulators
-     * reset so the weaker axis never builds up (vertical has priority).
-     * After a tick the opposite axis is locked out for lockout-ms; a
-     * perpendicular jerk crossing the threshold while locked is discarded,
-     * not deferred. */
-    if (abs(data->acc_y) > config->tick) {
-        if (now - data->last_x_tick_time > config->lockout_ms) {
-            send_scroll(0, data->acc_y > 0 ? 1 : -1);
-            data->last_y_tick_time = now;
-            data->acc_x = 0;
-            data->acc_y = 0;
-        } else {
-            data->acc_y = 0;
-        }
-    } else if (abs(data->acc_x) > config->tick) {
-        if (now - data->last_y_tick_time > config->lockout_ms) {
-            send_scroll(data->acc_x > 0 ? 1 : -1, 0);
-            data->last_x_tick_time = now;
-            data->acc_x = 0;
-            data->acc_y = 0;
-        } else {
-            data->acc_x = 0;
-        }
-    }
+    data->acc[evt->code == INPUT_REL_WHEEL ? AXIS_V : AXIS_H] += evt->value;
 
     /* scroll reporting is fully owned here; swallow the event */
     evt->value = 0;
+
+    /* X and Y of one report come as two events: judge them together */
+    if (!evt->sync) {
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
+
+    if (data->axis == AXIS_NONE) {
+        /* vertical wins a tie */
+        enum scroll_axis axis = abs(data->acc[AXIS_V]) >= abs(data->acc[AXIS_H]) ? AXIS_V : AXIS_H;
+        if (abs(data->acc[axis]) * SCROLL_AXIS_LOCK_START_DIV < config->tick) {
+            return ZMK_BEHAVIOR_OPAQUE;
+        }
+        lock_axis(data, axis, now);
+    } else if (abs(data->acc[!data->axis]) > config->tick) {
+        /* the other axis takes over only when the locked one has made no tick for lockout-ms;
+         * a perpendicular jerk before that is discarded, not deferred */
+        if (now - data->last_tick_time > config->lockout_ms) {
+            lock_axis(data, !data->axis, now);
+        } else {
+            data->acc[!data->axis] = 0;
+        }
+    }
+
+    int32_t moved = data->acc[data->axis];
+    data->acc[data->axis] = 0;
+
+    data->progress += moved;
+    if (abs(data->progress) >= config->tick) {
+        data->progress %= config->tick;
+        data->last_tick_time = now;
+        data->acc[!data->axis] = 0;
+    }
+
+    data->rem += moved * steps_per_tick(data->axis);
+    int32_t steps = data->rem / config->tick;
+    data->rem -= steps * config->tick;
+    if (steps) {
+        send_scroll(data->axis == AXIS_H ? steps : 0, data->axis == AXIS_V ? steps : 0);
+    }
+
     return ZMK_BEHAVIOR_OPAQUE;
 }
 
 static int input_behavior_scroll_axis_lock_init(const struct device *dev) {
+    struct behavior_scroll_axis_lock_data *data = dev->data;
+    data->axis = AXIS_NONE;
     return 0;
 }
 

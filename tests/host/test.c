@@ -1,0 +1,175 @@
+#include "stub.h"
+
+int64_t now_ms = 100000;
+bool layer_on = true;
+struct k_work_delayable *works[8];
+int n_works;
+
+#include "move_to_keypress.inc"
+#undef DT_DRV_COMPAT
+#include "scroll_axis_lock.inc"
+
+static int failed;
+#define CHECK(ok, ...)                                                                             \
+    do {                                                                                           \
+        bool ok_ = (ok);                                                                           \
+        failed += !ok_;                                                                            \
+        printf(ok_ ? "ok    " : "FAIL  ");                                                         \
+        printf(__VA_ARGS__);                                                                       \
+        puts("");                                                                                  \
+    } while (0)
+
+/* ---- the keyboard around the two behaviors */
+static int held[4], presses, late;
+static int sh, sv, sum_h, sum_v;
+static struct zmk_pointing_resolution_multipliers mult;
+
+static int kp_press(struct zmk_behavior_binding *b, struct zmk_behavior_binding_event e) { held[b->param1]++; presses++; return 0; }
+static int kp_release(struct zmk_behavior_binding *b, struct zmk_behavior_binding_event e) { held[b->param1]--; return 0; }
+static const struct behavior_driver_api kp_api = {kp_press, kp_release};
+static const struct device kp = {"kp", NULL, NULL, &kp_api};
+static struct behavior_move_to_keypress_data arrow_data;
+static const struct behavior_move_to_keypress_config arrow_cfg = {
+    250, 200, 300, 15, false, false, true, {{"kp", 0}, {"kp", 1}, {"kp", 2}, {"kp", 3}}};
+static const struct device arrow = {"arrow", &arrow_cfg, &arrow_data, NULL};
+static struct behavior_scroll_axis_lock_data scroll_data;
+static const struct behavior_scroll_axis_lock_config scroll_cfg = {100, 250};
+static const struct device scroll = {"scroll", &scroll_cfg, &scroll_data, NULL};
+
+const struct device *zmk_behavior_get_binding(const char *n) { return n[0] == 'k' ? &kp : n[0] == 'a' ? &arrow : &scroll; }
+struct zmk_pointing_resolution_multipliers zmk_pointing_resolution_multipliers_get_current_profile(void) { return mult; }
+void zmk_hid_mouse_scroll_set(int16_t h, int16_t v) { sh = h; sv = v; }
+int zmk_endpoints_send_mouse_report(void) { sum_h += sh; sum_v += sv; return 0; }
+
+static void run(int64_t ms) {
+    for (int64_t end = now_ms + ms; now_ms < end;) {
+        now_ms++;
+        for (int i = 0; i < n_works; i++) {
+            if (works[i]->on && now_ms >= works[i]->due + late) {
+                works[i]->on = false;
+                works[i]->fn(&works[i]->work);
+            }
+        }
+    }
+}
+
+static void send(const char *dev, binding_fn f, int code, int v, bool sync) {
+    struct input_event e = {sync, INPUT_EV_REL, code, v};
+    struct zmk_behavior_binding b = {dev};
+    f(&b, (struct zmk_behavior_binding_event){2, (uintptr_t)&e, now_ms});
+}
+
+/* one report of the sensor: X first, then Y; the last one has sync */
+static void roll_arrows(int x, int y) {
+    if (x) send("arrow", move_to_keypress_keymap_binding_pressed, INPUT_REL_X, x, !y);
+    if (y) send("arrow", move_to_keypress_keymap_binding_pressed, INPUT_REL_Y, y, true);
+}
+static void roll_scroll(int x, int y) {
+    if (x) send("scroll", scroll_axis_lock_binding_pressed, INPUT_REL_HWHEEL, x, !y);
+    if (y) send("scroll", scroll_axis_lock_binding_pressed, INPUT_REL_WHEEL, y, true);
+}
+static void many(int n, int x, int y) {
+    while (n--) {
+        roll_scroll(x, y);
+        now_ms += 8;
+    }
+}
+
+static void fresh(void) {
+    now_ms += 5000;
+    n_works = 0;
+    late = presses = sum_h = sum_v = 0;
+    layer_on = true;
+    mult = (struct zmk_pointing_resolution_multipliers){0, 0};
+    for (int i = 0; i < 4; i++) held[i] = 0;
+    arrow_data = (struct behavior_move_to_keypress_data){0};
+    input_behavior_move_to_keypress_init(&arrow);
+    scroll_data = (struct behavior_scroll_axis_lock_data){0};
+    input_behavior_scroll_axis_lock_init(&scroll);
+}
+static bool any_held(void) { return held[0] || held[1] || held[2] || held[3]; }
+
+int main(void) {
+    int stuck = 0;
+    for (int off = 0; off < 200; off++) {
+        fresh();
+        for (int t = 0; t < 600 + off; t++) {
+            if (t % 16 == 0) roll_arrows(40, 0);
+            run(1);
+        }
+        layer_on = false;
+        run(100);
+        stuck += any_held();
+    }
+    CHECK(!stuck, "arrows: none stays pressed when the layer goes while the ball rolls (%d of 200 did)", stuck);
+
+    stuck = 0;
+    for (int l = 0; l <= 40; l++) {
+        fresh();
+        late = l;
+        for (int k = 0; k < 200; k++) {
+            roll_arrows(k % 3 ? 210 : 0, k % 3 ? 0 : -310);
+            run(16);
+        }
+        run(200);
+        stuck += any_held();
+    }
+    CHECK(!stuck, "arrows: every press gets its own release with the work queue 0..40 ms late (%d of 41 did not)", stuck);
+
+    fresh();
+    for (int k = 0; k < 200; k++) {
+        roll_arrows(40, 0);
+        run(16);
+    }
+    CHECK(presses == 40, "arrows: 8000 counts at 200 each are 40 arrows (%d)", presses);
+
+    fresh();
+    roll_arrows(199, 0);
+    run(60000);
+    roll_arrows(1, 0);
+    run(50);
+    CHECK(presses == 0, "arrows: motion from before a pause is forgotten (%d)", presses);
+
+    int speeds[] = {1, 10, 30, 51, 60, 90, 101, 150, 350, 600};
+    for (int m = 0; m <= 15; m += 15) {
+        for (int i = 0; i < 10; i++) {
+            fresh();
+            mult = (struct zmk_pointing_resolution_multipliers){m, m};
+            many(400, 0, speeds[i]);
+            int want = 400 * speeds[i] * (m + 1) / 100;
+            CHECK(abs(sum_v - want) <= 1 && !sum_h, "scroll x%d: %3d counts a report give all their motion (%d of %d)", m + 1, speeds[i], sum_v, want);
+        }
+    }
+
+    fresh();
+    mult.wheel = mult.hor_wheel = 15;
+    many(200, 0, 1);
+    many(200, 0, -1);
+    CHECK(abs(sum_v) <= 1, "scroll: there and back ends where it began (%d)", sum_v);
+
+    fresh();
+    many(200, 150, 40);
+    CHECK(sum_h == 300 && !sum_v, "scroll: mostly sideways goes sideways only (h %d v %d)", sum_h, sum_v);
+    fresh();
+    many(200, 40, 150);
+    CHECK(sum_v == 300 && !sum_h, "scroll: mostly down goes down only (h %d v %d)", sum_h, sum_v);
+    fresh();
+    mult.wheel = mult.hor_wheel = 15;
+    many(1, 30, 40);
+    many(100, 0, 40);
+    CHECK(sum_v && !sum_h, "scroll: X and Y of one report are judged together (h %d v %d)", sum_h, sum_v);
+
+    fresh();
+    many(50, 0, 60);
+    many(3, 120, 0);
+    many(50, 0, 60);
+    CHECK(!sum_h, "scroll: a jerk sideways is ignored (h %d)", sum_h);
+    fresh();
+    many(50, 0, 60);
+    int v = sum_v;
+    many(60, 60, 0);
+    CHECK(sum_h > 10 && sum_v == v, "scroll: rolling on sideways changes the axis (h %d)", sum_h);
+
+    printf("%d failed\n", failed);
+    return failed != 0;
+}

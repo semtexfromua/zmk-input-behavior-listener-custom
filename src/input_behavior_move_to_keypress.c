@@ -23,6 +23,10 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)
 
+/* motion from before a pause this long belongs to another stroke */
+#define MOVE_TO_KEYPRESS_IDLE_RESET_MS 300
+#define MOVE_TO_KEYPRESS_TAP_MS 10
+
 enum move_to_keypress_xy_data_mode {
     IB_MOVE_TO_KEYPRESS_XY_DATA_MODE_NONE,
     IB_MOVE_TO_KEYPRESS_XY_DATA_MODE_REL,
@@ -45,6 +49,7 @@ struct behavior_move_to_keypress_data {
     struct zmk_behavior_binding_event current_event;
     
     int64_t last_trigger_time;
+    int64_t last_evt_time;
     bool work_scheduled;
     uint8_t active_layer;
 };
@@ -108,6 +113,9 @@ static void key_press_work_cb(struct k_work *work) {
     }
     
     api->binding_pressed(&data->current_binding, data->current_event);
+
+    /* only what was pressed gets released, and always after its press */
+    k_work_schedule(&data->key_release_work, K_MSEC(MOVE_TO_KEYPRESS_TAP_MS));
 }
 
 static void key_release_work_cb(struct k_work *work) {
@@ -116,11 +124,7 @@ static void key_release_work_cb(struct k_work *work) {
                                                               struct behavior_move_to_keypress_data,
                                                               key_release_work);
     
-    if (!zmk_keymap_layer_active(data->active_layer)) {
-        data->work_scheduled = false;
-        return;
-    }
-    
+    /* no look at the layer here: a pressed key must be released whatever the layer is now */
     const struct device *behavior = zmk_behavior_get_binding(data->current_binding.behavior_dev);
     if (!behavior) {
         data->work_scheduled = false;
@@ -138,6 +142,11 @@ static void key_release_work_cb(struct k_work *work) {
 static void check_and_schedule_movements(const struct behavior_move_to_keypress_config *config,
                                         struct behavior_move_to_keypress_data *data,
                                         struct zmk_behavior_binding_event original_event) {
+    /* the key before is still down, and current_binding is needed to release it */
+    if (data->work_scheduled) {
+        return;
+    }
+
     bool movement_triggered = false;
     
     if (data->data.x_delta >= config->x_threshold) {
@@ -184,12 +193,11 @@ static void check_and_schedule_movements(const struct behavior_move_to_keypress_
         }
     }
     
-    if (movement_triggered && !data->work_scheduled) {
+    if (movement_triggered) {
         data->work_scheduled = true;
         data->last_trigger_time = k_uptime_get();
         
         k_work_schedule(&data->key_press_work, K_MSEC(0));
-        k_work_schedule(&data->key_release_work, K_MSEC(10));
     }
 }
 
@@ -209,6 +217,12 @@ static int move_to_keypress_keymap_binding_pressed(struct zmk_behavior_binding *
     }
     
     int64_t current_time = k_uptime_get();
+    if (current_time - data->last_evt_time > MOVE_TO_KEYPRESS_IDLE_RESET_MS) {
+        data->data.x_delta = 0;
+        data->data.y_delta = 0;
+    }
+    data->last_evt_time = current_time;
+
     if (current_time - data->last_trigger_time < config->rate_limit_ms) {
         evt->value = 0;
         return ZMK_BEHAVIOR_OPAQUE;
@@ -239,6 +253,7 @@ static int input_behavior_move_to_keypress_init(const struct device *dev) {
     data->data.x_delta = 0;
     data->data.y_delta = 0;
     data->last_trigger_time = 0;
+    data->last_evt_time = 0;
     data->work_scheduled = false;
     data->active_layer = 0;
     
