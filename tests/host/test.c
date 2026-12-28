@@ -8,6 +8,7 @@ int n_works;
 #include "move_to_keypress.inc"
 #undef DT_DRV_COMPAT
 #include "scroll_axis_lock.inc"
+#include "../../src/pointer_accel.h"
 
 static int failed;
 #define CHECK(ok, ...)                                                                             \
@@ -89,6 +90,68 @@ static void fresh(void) {
 }
 static bool any_held(void) { return held[0] || held[1] || held[2] || held[3]; }
 
+/* ---- cursor acceleration: scale 1/6, as on the keyboard */
+static const int32_t curve[] = {500, 50, 3000, 100, 15000, 250};
+static struct pointer_accel accel;
+static int moved_x, moved_y;
+
+static void cursor(int n, int x, int y, int dt) {
+    while (n--) {
+        int16_t rx = x, ry = y;
+        pointer_accel_apply(&accel, curve, 3, 1, 6, &rx, &ry, now_ms);
+        moved_x += rx;
+        moved_y += ry;
+        now_ms += dt;
+    }
+}
+static void cursor_fresh(void) {
+    now_ms += 5000;
+    accel = (struct pointer_accel){0};
+    moved_x = moved_y = 0;
+}
+
+static void test_accel(void) {
+    int32_t in[] = {0, 500, 1750, 3000, 9000, 15000, 60000}, want[] = {50, 50, 75, 100, 175, 250, 250};
+    for (int i = 0; i < 7; i++) {
+        int32_t got = pointer_accel_percent(curve, 3, in[i]);
+        CHECK(got == want[i], "accel: %d counts/s -> %d%% (%d%%)", in[i], want[i], got);
+    }
+
+    cursor_fresh();
+    cursor(3000, 1, 0, 8); /* 125 counts/s */
+    CHECK(abs(moved_x - 250) <= 1, "accel: a slow roll goes at half speed and loses nothing (%d of 250)", moved_x);
+    cursor_fresh();
+    cursor(500, -160, 0, 8); /* 20000 counts/s */
+    CHECK(abs(moved_x + 33333) < 300, "accel: a flick goes at 2.5 (%d of -33333)", moved_x);
+    cursor_fresh();
+    cursor(300, 24, 0, 8); /* 3000 counts/s */
+    CHECK(abs(moved_x - 1200) < 20, "accel: an ordinary roll keeps its speed (%d of 1200)", moved_x);
+
+    cursor_fresh();
+    cursor(500, 60, 30, 8);
+    CHECK(abs(moved_x - 2 * moved_y) <= 3, "accel: the direction is kept (x %d y %d)", moved_x, moved_y);
+
+    int last = 0, drops = 0;
+    for (int v = 1; v <= 200; v++) {
+        cursor_fresh();
+        cursor(100, v, 0, 8);
+        drops += moved_x < last;
+        last = moved_x;
+    }
+    CHECK(!drops, "accel: a faster ball never moves the cursor slower (%d times)", drops);
+
+    cursor_fresh();
+    cursor(100, 160, 0, 8);
+    now_ms += 3000;
+    moved_x = 0;
+    cursor(1, 12, 0, 8);
+    CHECK(moved_x == 1, "accel: a touch after a flick and a pause is slow again (%d)", moved_x);
+
+    cursor_fresh();
+    for (int i = 0; i < 300; i++) cursor(1, 24, 0, i % 2 ? 1 : 15); /* reports in pairs, as over the dongle */
+    CHECK(abs(moved_x - 1200) < 240, "accel: uneven report times change little (%d of 1200)", moved_x);
+}
+
 int main(void) {
     int stuck = 0;
     for (int off = 0; off < 200; off++) {
@@ -169,6 +232,8 @@ int main(void) {
     int v = sum_v;
     many(60, 60, 0);
     CHECK(sum_h > 10 && sum_v == v, "scroll: rolling on sideways changes the axis (h %d)", sum_h);
+
+    test_accel();
 
     printf("%d failed\n", failed);
     return failed != 0;

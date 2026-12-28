@@ -34,6 +34,10 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #endif
 #include <zephyr/sys/util.h> // for CLAMP
 
+#include "pointer_accel.h"
+
+#define ACCEL_MAX_POINTS 8
+
 #define ONE_IF_DEV_OK(n)                                                                           \
     COND_CODE_1(DT_NODE_HAS_STATUS(DT_INST_PHANDLE(n, device), okay), (1 +), (0 +))
 
@@ -66,6 +70,8 @@ struct input_behavior_listener_data {
             int32_t scale_rem_x;
             int32_t scale_rem_y;
 
+            struct pointer_accel accel;
+
             uint8_t button_set;
             uint8_t button_clear;
         } mouse;
@@ -79,6 +85,8 @@ struct input_behavior_listener_config {
     uint16_t scale_multiplier;
     uint16_t scale_divisor;
     uint16_t rotate_deg;
+    uint8_t accel_count;
+    int32_t accel_points[2 * ACCEL_MAX_POINTS];
     int8_t evt_type;
     int8_t x_input_code;
     int8_t y_input_code;
@@ -200,7 +208,10 @@ static bool intercept_with_input_config(const struct input_behavior_listener_con
     }
 
     int32_t scaled = (int32_t)evt->value * cfg->scale_multiplier;
-    if (is_x_data(evt) || is_y_data(evt)) {
+    if (cfg->accel_count > 0 && evt->type == INPUT_EV_REL &&
+        (evt->code == INPUT_REL_X || evt->code == INPUT_REL_Y)) {
+        /* scaled with the whole report, once both axes tell the speed */
+    } else if (is_x_data(evt) || is_y_data(evt)) {
         int32_t *rem = is_x_data(evt) ? &data->mouse.scale_rem_x : &data->mouse.scale_rem_y;
         scaled += *rem;
         evt->value = (int16_t)(scaled / cfg->scale_divisor);
@@ -324,6 +335,11 @@ static void input_behavior_handler(const struct input_behavior_listener_config *
         }
 
         if (data->mouse.data.mode == INPUT_LISTENER_XY_DATA_MODE_REL) {
+            if (config->accel_count > 0) {
+                pointer_accel_apply(&data->mouse.accel, config->accel_points, config->accel_count,
+                                    config->scale_multiplier, config->scale_divisor,
+                                    &data->mouse.data.x, &data->mouse.data.y, k_uptime_get());
+            }
             if (config->rotate_deg > 0) {
                 float x = data->mouse.data.x;
                 float y = data->mouse.data.y;
@@ -382,13 +398,18 @@ static void input_behavior_handler(const struct input_behavior_listener_config *
 #define IBL_INST(n)                                                                                \
     COND_CODE_1(                                                                                   \
         DT_NODE_HAS_STATUS(DT_INST_PHANDLE(n, device), okay),                                      \
-        (static const struct input_behavior_listener_config config_##n = {                         \
+        (BUILD_ASSERT(DT_INST_PROP_LEN_OR(n, accel_points, 0) % 2 == 0 &&                          \
+                          DT_INST_PROP_LEN_OR(n, accel_points, 0) <= 2 * ACCEL_MAX_POINTS,         \
+                      "accel-points: pairs of speed and percent, 8 at most");                      \
+        static const struct input_behavior_listener_config config_##n = {                          \
             .xy_swap = DT_INST_PROP(n, xy_swap),                                                   \
             .x_invert = DT_INST_PROP(n, x_invert),                                                 \
             .y_invert = DT_INST_PROP(n, y_invert),                                                 \
             .scale_multiplier = DT_INST_PROP(n, scale_multiplier),                                 \
             .scale_divisor = DT_INST_PROP(n, scale_divisor),                                       \
             .rotate_deg = DT_INST_PROP(n, rotate_deg),                                             \
+            .accel_count = DT_INST_PROP_LEN_OR(n, accel_points, 0) / 2,                            \
+            .accel_points = DT_INST_PROP_OR(n, accel_points, {0}),                                 \
             .evt_type = DT_INST_PROP(n, evt_type),                                                 \
             .x_input_code = DT_INST_PROP(n, x_input_code),                                         \
             .y_input_code = DT_INST_PROP(n, y_input_code),                                         \

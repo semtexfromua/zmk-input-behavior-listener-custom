@@ -25,6 +25,12 @@ properties:
   rotate-deg:
     type: int
     default: 0
+  accel-points:
+    type: array
+    description: |
+      Cursor acceleration: up to 8 pairs of the ball's speed (sensor counts per second, before
+      scale-divisor) and the percent of the usual cursor speed, by rising speed, with straight
+      lines between them. Only for REL_X and REL_Y. Without it the speed is always 100%.
 
   layers:
     type: array
