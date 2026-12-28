@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CLAMP(v, l, h) ((v) < (l) ? (l) : (v) > (h) ? (h) : (v))
 #define CONTAINER_OF(p, t, f) ((t *)((char *)(p)-offsetof(t, f)))

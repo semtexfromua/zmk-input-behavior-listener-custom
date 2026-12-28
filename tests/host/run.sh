@@ -15,5 +15,5 @@ for b in move_to_keypress scroll_axis_lock; do
     { sed -e 's/^#if DT_HAS_COMPAT_STATUS_OKAY.*/#if 1/' -e '/^#define .*(n\(, .*\)\?) .*\\$\|^#define MOVE_TO_KEYPRESS_BINDING/,$d' \
         "../../src/input_behavior_$b.c"; echo '#endif'; } >"$out/$b.inc"
 done
-${CC:-cc} -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -I. -I"$out" test.c -o "$out/test"
+${CC:-cc} -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -I. -I"$out" -I../../src test.c -o "$out/test"
 "$out/test"

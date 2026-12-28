@@ -24,6 +24,7 @@
 | `x-threshold` / `y-threshold` | int | = `threshold` | Окремі пороги по осях |
 | `rate-limit-ms` | int | 50 | Мінімальний інтервал між натисканнями; події в цьому вікні викидаються |
 | `x-invert` / `y-invert` | bool | false | Інверсія осі |
+| `accel-points` | array | — | Прискорення: до 8 пар «каунтів/с, %», як у [listener](listener.md#прискорення-курсора). Повільний рух важить менше (точніше по символу), різкий більше. З ним рух під час `rate-limit-ms` не викидається, а накопичується (до 3 порогів) |
 | `reset-other-axis` | bool | false | Обнуляти протилежну дельту при спрацюванні |
 | `bindings` | phandle-array | — | Рівно 4: **RIGHT, LEFT, UP, DOWN** |
 

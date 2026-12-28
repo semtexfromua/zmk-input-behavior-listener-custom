@@ -21,16 +21,16 @@ static int failed;
     } while (0)
 
 /* ---- the keyboard around the two behaviors */
-static int held[4], presses, late;
+static int held[4], presses, vertical, late;
 static int sh, sv, sum_h, sum_v;
 static struct zmk_pointing_resolution_multipliers mult;
 
-static int kp_press(struct zmk_behavior_binding *b, struct zmk_behavior_binding_event e) { held[b->param1]++; presses++; return 0; }
+static int kp_press(struct zmk_behavior_binding *b, struct zmk_behavior_binding_event e) { held[b->param1]++; presses++; vertical += b->param1 > 1; return 0; }
 static int kp_release(struct zmk_behavior_binding *b, struct zmk_behavior_binding_event e) { held[b->param1]--; return 0; }
 static const struct behavior_driver_api kp_api = {kp_press, kp_release};
 static const struct device kp = {"kp", NULL, NULL, &kp_api};
 static struct behavior_move_to_keypress_data arrow_data;
-static const struct behavior_move_to_keypress_config arrow_cfg = {
+static struct behavior_move_to_keypress_config arrow_cfg = {
     250, 200, 300, 15, false, false, true, {{"kp", 0}, {"kp", 1}, {"kp", 2}, {"kp", 3}}};
 static const struct device arrow = {"arrow", &arrow_cfg, &arrow_data, NULL};
 static struct behavior_scroll_axis_lock_data scroll_data;
@@ -79,7 +79,7 @@ static void many(int n, int x, int y) {
 static void fresh(void) {
     now_ms += 5000;
     n_works = 0;
-    late = presses = sum_h = sum_v = 0;
+    late = presses = vertical = sum_h = sum_v = 0;
     layer_on = true;
     mult = (struct zmk_pointing_resolution_multipliers){0, 0};
     for (int i = 0; i < 4; i++) held[i] = 0;
@@ -150,6 +150,56 @@ static void test_accel(void) {
     cursor_fresh();
     for (int i = 0; i < 300; i++) cursor(1, 24, 0, i % 2 ? 1 : 15); /* reports in pairs, as over the dongle */
     CHECK(abs(moved_x - 1200) < 240, "accel: uneven report times change little (%d of 1200)", moved_x);
+}
+
+/* ---- arrows with acceleration, on the same thresholds: 200 counts across, 300 down */
+static int arrows(int reports, int x, int y) {
+    fresh();
+    while (reports--) {
+        roll_arrows(x, y);
+        run(8);
+    }
+    run(100);
+    return presses;
+}
+
+static void test_arrow_accel(void) {
+    int plain = arrows(500, 64, 0);
+    static const int32_t points[] = {500, 60, 3000, 100, 10000, 250};
+    memcpy(arrow_cfg.accel_points, points, sizeof(points));
+    arrow_cfg.accel_count = 3;
+
+    int n = arrows(2000, 3, 0); /* 375 counts/s: 6000 counts at 60% */
+    CHECK(n == 18, "arrow accel: slowly they come at 60%% (%d of 18)", n);
+    n = arrows(1000, 24, 0); /* 3000 counts/s */
+    CHECK(abs(n - 120) <= 2, "arrow accel: an ordinary roll is as before (%d of 120)", n);
+    n = arrows(500, 64, 0); /* 8000 counts/s for 4 s */
+    CHECK(n > plain * 3 / 2 && n <= 4000 / 15, "arrow accel: a fast roll runs further (%d, was %d)", n, plain);
+
+    n = arrows(1000, 0, 24);
+    CHECK(abs(n - 80) <= 2, "arrow accel: down has its own threshold (%d of 80)", n);
+
+    fresh();
+    for (int k = 0; k < 500; k++) {
+        roll_arrows(64, 20);
+        run(8);
+    }
+    CHECK(presses && !vertical, "arrow accel: a tilted roll across does not jump lines (%d of %d)", vertical, presses);
+
+    int stuck = 0;
+    for (int off = 0; off < 200; off++) {
+        fresh();
+        late = off % 20;
+        for (int t = 0; t < 600 + off; t++) {
+            if (t % 8 == 0) roll_arrows(90, off % 3 ? 0 : 90);
+            run(1);
+        }
+        layer_on = false;
+        run(100);
+        stuck += any_held();
+    }
+    CHECK(!stuck, "arrow accel: none stays pressed when the layer goes (%d of 200 did)", stuck);
+    arrow_cfg.accel_count = 0;
 }
 
 int main(void) {
@@ -234,6 +284,7 @@ int main(void) {
     CHECK(sum_h > 10 && sum_v == v, "scroll: rolling on sideways changes the axis (h %d)", sum_h);
 
     test_accel();
+    test_arrow_accel();
 
     printf("%d failed\n", failed);
     return failed != 0;

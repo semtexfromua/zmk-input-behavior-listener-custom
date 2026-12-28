@@ -21,6 +21,8 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/event_manager.h>
 #include <zmk/events/layer_state_changed.h>
 
+#include "pointer_accel.h"
+
 #if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)
 
 /* motion from before a pause this long belongs to another stroke */
@@ -50,6 +52,9 @@ struct behavior_move_to_keypress_data {
     
     int64_t last_trigger_time;
     int64_t last_evt_time;
+    int16_t raw_x; /* of the report coming in, with acceleration only */
+    int16_t raw_y;
+    struct pointer_accel accel;
     bool work_scheduled;
     uint8_t active_layer;
 };
@@ -63,6 +68,8 @@ struct behavior_move_to_keypress_config {
     bool y_invert;
     bool reset_other_axis;
     struct zmk_behavior_binding bindings[4]; // RIGHT, LEFT, UP, DOWN
+    uint8_t accel_count;
+    int32_t accel_points[2 * ACCEL_MAX_POINTS];
 };
 
 static void handle_rel_code(const struct behavior_move_to_keypress_config *config,
@@ -201,6 +208,39 @@ static void check_and_schedule_movements(const struct behavior_move_to_keypress_
     }
 }
 
+/* The speed takes both axes, so a report is counted as a whole, on its last event. Its motion is
+ * kept during the rate limit: dropping it would undo the acceleration where it matters. */
+static void accelerated_movement(const struct behavior_move_to_keypress_config *config,
+                                 struct behavior_move_to_keypress_data *data,
+                                 struct input_event *evt, struct zmk_behavior_binding_event event,
+                                 int64_t now) {
+    if (evt->code == INPUT_REL_X) {
+        data->raw_x += evt->value;
+    } else if (evt->code == INPUT_REL_Y) {
+        data->raw_y += evt->value;
+    }
+    if (!evt->sync) {
+        return;
+    }
+
+    int16_t x = data->raw_x, y = data->raw_y;
+    data->raw_x = data->raw_y = 0;
+    pointer_accel_apply(&data->accel, config->accel_points, config->accel_count, 1, 1, &x, &y, now);
+
+    struct input_event moved = *evt;
+    moved.code = INPUT_REL_X;
+    moved.value = x;
+    handle_rel_code(config, data, &moved);
+    moved.code = INPUT_REL_Y;
+    moved.value = y;
+    handle_rel_code(config, data, &moved);
+
+    if (now - data->last_trigger_time >= config->rate_limit_ms) {
+        data->active_layer = event.layer;
+        check_and_schedule_movements(config, data, event);
+    }
+}
+
 static int move_to_keypress_keymap_binding_pressed(struct zmk_behavior_binding *binding,
                                                   struct zmk_behavior_binding_event event) {
     const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
@@ -222,6 +262,12 @@ static int move_to_keypress_keymap_binding_pressed(struct zmk_behavior_binding *
         data->data.y_delta = 0;
     }
     data->last_evt_time = current_time;
+
+    if (config->accel_count > 0) {
+        accelerated_movement(config, data, evt, event, current_time);
+        evt->value = 0;
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
 
     if (current_time - data->last_trigger_time < config->rate_limit_ms) {
         evt->value = 0;
@@ -277,6 +323,9 @@ static const struct behavior_driver_api behavior_move_to_keypress_driver_api = {
     }
 
 #define MTKLP_INST(n)                                                                       \
+    BUILD_ASSERT(DT_INST_PROP_LEN_OR(n, accel_points, 0) % 2 == 0 &&                        \
+                     DT_INST_PROP_LEN_OR(n, accel_points, 0) <= 2 * ACCEL_MAX_POINTS,       \
+                 "accel-points: pairs of speed and percent, 8 at most");                    \
     static struct behavior_move_to_keypress_data behavior_move_to_keypress_data_##n = {};   \
     static struct behavior_move_to_keypress_config behavior_move_to_keypress_config_##n = { \
         .threshold = DT_INST_PROP(n, threshold),                                            \
@@ -292,6 +341,8 @@ static const struct behavior_driver_api behavior_move_to_keypress_driver_api = {
             MOVE_TO_KEYPRESS_BINDING(2, DT_DRV_INST(n)), /* UP */                          \
             MOVE_TO_KEYPRESS_BINDING(3, DT_DRV_INST(n)), /* DOWN */                        \
         },                                                                                  \
+        .accel_count = DT_INST_PROP_LEN_OR(n, accel_points, 0) / 2,                         \
+        .accel_points = DT_INST_PROP_OR(n, accel_points, {0}),                              \
     };                                                                                      \
     BEHAVIOR_DT_INST_DEFINE(n, input_behavior_move_to_keypress_init, NULL,                  \
                             &behavior_move_to_keypress_data_##n,                            \

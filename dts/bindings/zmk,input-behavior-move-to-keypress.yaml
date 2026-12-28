@@ -38,6 +38,13 @@ properties:
     type: boolean
     description: Reset opposite axis delta when one axis triggers movement
 
+  accel-points:
+    type: array
+    description: |
+      Acceleration: up to 8 pairs of the ball's speed (sensor counts per second) and the percent
+      its motion counts for against the thresholds, by rising speed, straight lines between them.
+      Without it motion always counts for 100%.
+
   bindings:
     type: phandle-array
     required: true

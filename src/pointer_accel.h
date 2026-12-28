@@ -15,6 +15,9 @@
 #define POINTER_ACCEL_MIN_DT_MS 8
 #define POINTER_ACCEL_MAX_DT_MS 40
 
+/* pairs of speed and percent in accel-points */
+#define ACCEL_MAX_POINTS 8
+
 struct pointer_accel {
     int64_t last_time;
     int32_t speed; /* counts per second, smoothed */
