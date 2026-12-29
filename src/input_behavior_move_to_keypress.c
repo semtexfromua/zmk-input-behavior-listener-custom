@@ -225,7 +225,8 @@ static void accelerated_movement(const struct behavior_move_to_keypress_config *
 
     int16_t x = data->raw_x, y = data->raw_y;
     data->raw_x = data->raw_y = 0;
-    pointer_accel_apply(&data->accel, config->accel_points, config->accel_count, 1, 1, &x, &y, now);
+    pointer_accel_apply(&data->accel, config->accel_points, config->accel_count, 1, 1,
+                        POINTER_ACCEL_ONE, 0, &x, &y, now);
 
     struct input_event moved = *evt;
     moved.code = INPUT_REL_X;

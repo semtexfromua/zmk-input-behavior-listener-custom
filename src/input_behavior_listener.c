@@ -83,6 +83,8 @@ struct input_behavior_listener_config {
     uint16_t scale_multiplier;
     uint16_t scale_divisor;
     uint16_t rotate_deg;
+    int32_t accel_cos;
+    int32_t accel_sin;
     uint8_t accel_count;
     int32_t accel_points[2 * ACCEL_MAX_POINTS];
     int8_t evt_type;
@@ -336,9 +338,9 @@ static void input_behavior_handler(const struct input_behavior_listener_config *
             if (config->accel_count > 0) {
                 pointer_accel_apply(&data->mouse.accel, config->accel_points, config->accel_count,
                                     config->scale_multiplier, config->scale_divisor,
-                                    &data->mouse.data.x, &data->mouse.data.y, k_uptime_get());
-            }
-            if (config->rotate_deg > 0) {
+                                    config->accel_cos, config->accel_sin, &data->mouse.data.x,
+                                    &data->mouse.data.y, k_uptime_get());
+            } else if (config->rotate_deg > 0) {
                 float x = data->mouse.data.x;
                 float y = data->mouse.data.y;
                 data->mouse.data.x = (data->mouse.cos * x) - (data->mouse.sin * y);
@@ -406,6 +408,10 @@ static void input_behavior_handler(const struct input_behavior_listener_config *
             .scale_multiplier = DT_INST_PROP(n, scale_multiplier),                                 \
             .scale_divisor = DT_INST_PROP(n, scale_divisor),                                       \
             .rotate_deg = DT_INST_PROP(n, rotate_deg),                                             \
+            .accel_cos = (int32_t)(cosf((DT_INST_PROP(n, rotate_deg) * M_PI / 180.0f)) *           \
+                                   POINTER_ACCEL_ONE),                                             \
+            .accel_sin = (int32_t)(sinf((DT_INST_PROP(n, rotate_deg) * M_PI / 180.0f)) *           \
+                                   POINTER_ACCEL_ONE),                                             \
             .accel_count = DT_INST_PROP_LEN_OR(n, accel_points, 0) / 2,                            \
             .accel_points = DT_INST_PROP_OR(n, accel_points, {0}),                                 \
             .evt_type = DT_INST_PROP(n, evt_type),                                                 \

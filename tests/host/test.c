@@ -94,11 +94,12 @@ static bool any_held(void) { return held[0] || held[1] || held[2] || held[3]; }
 static const int32_t curve[] = {500, 50, 3000, 100, 15000, 250};
 static struct pointer_accel accel;
 static int moved_x, moved_y;
+static int32_t turn_cos = POINTER_ACCEL_ONE, turn_sin;
 
 static void cursor(int n, int x, int y, int dt) {
     while (n--) {
         int16_t rx = x, ry = y;
-        pointer_accel_apply(&accel, curve, 3, 1, 6, &rx, &ry, now_ms);
+        pointer_accel_apply(&accel, curve, 3, 1, 6, turn_cos, turn_sin, &rx, &ry, now_ms);
         moved_x += rx;
         moved_y += ry;
         now_ms += dt;
@@ -146,6 +147,18 @@ static void test_accel(void) {
     moved_x = 0;
     cursor(1, 12, 0, 8);
     CHECK(moved_x == 1, "accel: a touch after a flick and a pause is slow again (%d)", moved_x);
+
+    /* 15 degrees: a ball rolled up and to the left by them moves the cursor straight up */
+    turn_cos = 0.9659258f * POINTER_ACCEL_ONE;
+    turn_sin = 0.2588190f * POINTER_ACCEL_ONE;
+    cursor_fresh();
+    cursor(500, -26, -97, 8);
+    CHECK(moved_y < -7000 && abs(moved_x) < -moved_y / 100, "turn: up and left by 15 degrees becomes up (x %d y %d)", moved_x, moved_y);
+    cursor_fresh();
+    cursor(3000, 0, -1, 8); /* 3000 counts at half of 1/6 */
+    CHECK(abs(moved_y + 241) <= 1 && abs(moved_x - 64) <= 1, "turn: the slowest roll is turned too, nothing lost (x %d of 64, y %d of -241)", moved_x, moved_y);
+    turn_cos = POINTER_ACCEL_ONE;
+    turn_sin = 0;
 
     cursor_fresh();
     for (int i = 0; i < 300; i++) cursor(1, 24, 0, i % 2 ? 1 : 15); /* reports in pairs, as over the dongle */
