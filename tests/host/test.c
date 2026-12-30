@@ -55,9 +55,9 @@ static void run(int64_t ms) {
 }
 
 static void send(const char *dev, binding_fn f, int code, int v, bool sync) {
-    struct input_event e = {sync, INPUT_EV_REL, code, v};
+    struct input_event e = {.sync = sync, .type = INPUT_EV_REL, .code = code, .value = v};
     struct zmk_behavior_binding b = {dev};
-    f(&b, (struct zmk_behavior_binding_event){2, (uintptr_t)&e, now_ms});
+    f(&b, (struct zmk_behavior_binding_event){.layer = 2, .position = (uintptr_t)&e, .timestamp = now_ms});
 }
 
 /* one report of the sensor: X first, then Y; the last one has sync */

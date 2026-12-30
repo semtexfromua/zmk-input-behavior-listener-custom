@@ -372,7 +372,11 @@ static void input_behavior_handler(const struct input_behavior_listener_config *
         }
 
         #if IS_ENABLED(CONFIG_ZMK_MOUSE)
-            zmk_endpoints_send_mouse_report();
+            /* slow motion is mostly fractions kept for later: nothing to tell the host yet */
+            if (data->mouse.data.x || data->mouse.data.y || data->mouse.wheel_data.x ||
+                data->mouse.wheel_data.y || data->mouse.button_set || data->mouse.button_clear) {
+                zmk_endpoints_send_mouse_report();
+            }
             zmk_hid_mouse_scroll_set(0, 0);
             zmk_hid_mouse_movement_set(0, 0);
         #endif

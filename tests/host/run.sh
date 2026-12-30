@@ -15,5 +15,12 @@ for b in move_to_keypress scroll_axis_lock; do
     { sed -e 's/^#if DT_HAS_COMPAT_STATUS_OKAY.*/#if 1/' -e '/^#define .*(n\(, .*\)\?) .*\\$\|^#define MOVE_TO_KEYPRESS_BINDING/,$d' \
         "../../src/input_behavior_$b.c"; echo '#endif'; } >"$out/$b.inc"
 done
-${CC:-cc} -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -I. -I"$out" -I../../src test.c -o "$out/test"
+# handle_rel_code is in two of the files, and the listener passes the event as an address in 32 bits
+sed -e '/^#define IBL_EXTRACT_BINDING/,$d' -e 's/\bhandle_rel_code\b/listener_handle_rel_code/g' \
+    ../../src/input_behavior_listener.c >"$out/listener.inc"
+flags="-std=gnu11 -O1 -w -Wno-int-conversion -fpermissive -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+for t in test listener; do
+    ${CC:-cc} $flags -I. -I"$out" -I../../src $t.c -o "$out/$t" -lm
+done
 "$out/test"
+"$out/listener"
